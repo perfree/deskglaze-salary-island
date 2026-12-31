@@ -1,27 +1,58 @@
-// The standard island owns navigation. Our publisher owns its compact view and panel.
+// Pay and work hours are edited on the native plugin settings page.
 const zh = /^zh/i.test(desk.lang);
 const t = (cn,en) => zh ? cn : en;
 const pad = n => String(n).padStart(2,'0');
 const clean = s => String(s ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
 
-const button = (text,act,check=false) => ({tag:'button',text,act,check});
-const title = (text,right='') => ({tag:'title',text,right});
-
 const label = (x,y,w,size,color,text,align='l') =>
   'text '+[x,y,w,size+8,size,align,color,clean(text).replace(/;/g,'；')].join(' ');
 function publish(caption,sub,icon,color,lines) {
   desk.bar({icon,text:''});
-  desk.island({text:caption,sub,icon,color,level:'active',bare:true,w:158,
-    draw:['img 7 2 22 22 0 icon.png',label(34,2,117,13,'#FFFFFF',caption)]});
+  desk.island({text:caption,sub,icon,color,level:'passive',bare:true});
   return {tag:'canvas',w:360,size:108,draw:['rect 0 0 360 108 15 '+tint, ...lines]};
 }
 const tint='#35251D', honey='#FFD061', ivory='#FFF7E9';
-const opts=desk.storage.get('prefs',{pay:0,day:9*60,end:18*60,period:0,hide:false,rest:60,payday:10,week:0});
+const settingsPage=':settings:salary-island';
 const periods=[t('月薪','Monthly'),t('日薪','Daily'),t('时薪','Hourly')];
 const weeks=[t('周一至五','Mon–Fri'),t('周一至六','Mon–Sat'),t('每天','Daily')];
 const minutes=m=>pad(Math.floor(m/60))+':'+pad(m%60);
 const clock=s=>pad(Math.floor(s/3600))+':'+pad(Math.floor(s/60)%60)+':'+pad(s%60);
-let edit=false,error='',timer;
+let timer;
+const defaults={period:'0',pay:'',start:'09:00',end:'18:00',rest:'60',week:'0',payday:'10',hide:'0'};
+const fields={...defaults,...desk.settings};
+// Only migrate an untouched settings page. Keep the legacy record until the host
+// echoes the new values, so an interrupted migration can safely resume.
+let legacy=desk.storage.get('prefs',null);
+if(legacy){
+  const target={period:String(legacy.period), pay:legacy.pay?String(legacy.pay):'',
+    start:minutes(legacy.day),end:minutes(legacy.end),rest:String(legacy.rest),
+    week:String(legacy.week),payday:String(legacy.payday),hide:legacy.hide?'1':'0'};
+  const pending=Object.keys(defaults).filter(k=>fields[k]!==target[k]);
+  if(!pending.length||pending.some(k=>fields[k]!==defaults[k])){
+    desk.storage.remove('prefs');legacy=null;
+  }else{
+    for(const k of pending){desk.set(k,target[k]);fields[k]=target[k];}
+  }
+}
+function parseTime(s,allowMidnight=false){
+  const value=clean(s).replace(/：/g,':');
+  const match=/^(\d{1,2})(?::?(\d{2}))?$/.exec(value);
+  if(!match)return NaN;
+  const h=Number(match[1]),m=Number(match[2]||0);
+  return (h<24&&m<60||allowMidnight&&h===24&&m===0)?h*60+m:NaN;
+}
+function read(){
+  const raw=clean(fields.pay).replace(/[,， ]/g,'');
+  const pay=raw===''?0:/^\d{1,8}(\.\d{1,2})?$/.test(raw)?Number(raw):NaN;
+  const p={pay,period:+fields.period,week:+fields.week,day:parseTime(fields.start),
+    end:parseTime(fields.end,true),rest:+fields.rest,payday:+fields.payday,hide:fields.hide==='1'};
+  if(!Number.isFinite(pay))p.error=t('薪资请填写非负数字','Enter a valid pay amount');
+  else if(!Number.isFinite(p.day+p.end))p.error=t('时间格式应为 09:00','Use HH:MM, e.g. 09:00');
+  else if(p.day>=p.end)p.error=t('下班时间须晚于上班时间','Finish must follow start');
+  else if(p.end-p.day<=p.rest)p.error=t('午休须短于班次','Shorten the lunch break');
+  return p;
+}
+let opts=read();
 function stats(now,p){
   const minute=now.getHours()*60+now.getMinutes()+now.getSeconds()/60;
   const y=now.getFullYear(),m=now.getMonth(),d=now.getDate();
@@ -42,9 +73,16 @@ function stats(now,p){
   const until=payday>=d?payday-d:last-d+Math.min(p.payday,new Date(y,m+2,0).getDate());
   return {days,amount:daily*fraction,fraction,status,seconds,until,on,working:on&&minute>=p.day&&minute<p.end};
 }
-let draft;
 function render(){
   clearTimeout(timer);
+  const settings={tag:'button',text:t('设置薪资和工时','Pay and hours'),open:settingsPage,check:true};
+  desk.menu([{text:settings.text,icon:'E713',open:settingsPage}]);
+  if(opts.error){
+    const card=publish(t('摸鱼岛','Payday Island'),opts.error,'E823',honey,[
+      'img 5 17 81 78 0 icon.png',label(90,23,260,16,honey,opts.error),
+      label(90,54,260,12,ivory,t('请点下方按钮修改','Open settings below'))]);
+    desk.panel([card,settings]);return;
+  }
   const s=stats(new Date(),opts);
   const amount=opts.hide?'¥ ••••':!opts.pay?t('未设置','Set pay'):'¥ '+s.amount.toFixed(2);
   const remain=s.seconds?clock(s.seconds):s.status;
@@ -58,51 +96,27 @@ function render(){
       'rect 231 69 113 5 2 #715F4F','rect 231 69 '+113*s.fraction+' 5 2 '+honey,
       label(230,77,58,10,ivory,minutes(opts.day)),label(289,77,55,10,ivory,minutes(opts.end),'r')
     ]);
-  const panel=[card];
-  if(edit){
-    panel.push(title(t('工作设置','Schedule'),t('仅本机保存','Local only')),
-      {tag:'select',options:periods,value:periods[draft.period],act:'period'},
-      {tag:'input',text:t('输入薪资，留空保持不变','Pay in CNY, blank to keep'),act:'save'},
-      {tag:'select',options:weeks,value:weeks[draft.week],act:'week'});
-    for(const [act,text,min,max,step] of [
-      ['day',t('上班','Start'),0,1425,15],['end',t('下班','End'),15,1440,15],
-      ['rest',t('午休','Break'),0,180,15],['payday',t('每月发薪日','Payday'),1,31,1]]){
-      panel.push({tag:'slider',text,min,max,step,value:draft[act],act,
-        right:act==='payday'?String(draft.payday):act==='rest'?draft.rest+' min':minutes(draft[act])});
-    }
-    if(error)panel.push({tag:'text',text:error,color:'#EA8054'});
-    panel.push(button(t('保存','Save'),'save',true),button(t('取消','Cancel'),'cancel'));
-  }else{
-    panel.push({tag:'row',text:t('发薪日','Payday'),right:s.until?t('还有 '+s.until+' 天',s.until+'d left'):t('今天','Today')},
-      {tag:'row',text:weeks[opts.week],right:minutes(opts.day)+' – '+minutes(opts.end)},
-      {tag:'switch',text:t('隐藏金额','Hide earnings'),act:'hideMoney',check:opts.hide},
-      button(opts.pay?t('修改薪资和工时','Edit pay and hours'):t('设置薪资和工时','Set pay and hours'),'edit',!opts.pay));
-  }
-  desk.panel(panel);
+  const work=opts.end-opts.day-opts.rest;
+  const duration=Math.floor(work/60)+t(' 小时','h')+(work%60?' '+work%60+t(' 分钟','m'):'');
+  desk.panel([card,settings,
+    {tag:'row',panel_only:true,text:t('计薪方式','Pay basis'),right:periods[opts.period]},
+    {tag:'row',panel_only:true,text:weeks[opts.week],right:minutes(opts.day)+' – '+minutes(opts.end)},
+    {tag:'row',panel_only:true,text:t('每日工时','Work per day'),right:duration},
+    {tag:'row',panel_only:true,text:t('发薪日','Payday'),right:s.until?t('还有 '+s.until+' 天',s.until+'d left'):t('今天','Today')},
+    {tag:'switch',panel_only:true,text:t('隐藏金额','Hide earnings'),act:'hideMoney',check:opts.hide}
+  ]);
   timer=setTimeout(render,(s.seconds?1000:60000)-Date.now()%(s.seconds?1000:60000)+20);
 }
 desk.on('act',({act,text})=>{
-  error='';
-  if(act==='edit'){draft={...opts};edit=true;}
-  else if(act==='hideMoney'){opts.hide=text==='1';desk.storage.set('prefs',opts);}
-  else if(edit){
-    if(act==='period'&&periods.includes(text))draft.period=periods.indexOf(text);
-    if(act==='week'&&weeks.includes(text))draft.week=weeks.indexOf(text);
-    if(['day','end','rest','payday'].includes(act)&&Number.isFinite(+text))draft[act]=+text;
-    if(act==='cancel')edit=false;
-    if(act==='save'){
-      const pay=clean(text).replace(/[,， ]/g,'');
-      if(pay&&!/^\d{1,8}(\.\d{1,2})?$/.test(pay))error=t('请输入有效的金额','Enter a valid amount');
-      else {
-        if(pay)draft.pay=+pay;
-        if(draft.day>=draft.end-draft.rest)error=t('下班要晚于上班，且工时需大于午休','Check shift and break times');
-        else {Object.assign(opts,draft);desk.storage.set('prefs',opts);edit=false;}
-      }
-    }
-  }
-  render();
+  if(act==='hideMoney'&&(text==='0'||text==='1'))desk.set('hide',text);
 });
-desk.on('hide',()=>{edit=false;draft=null;error='';render();});
+desk.on('set',changes=>{
+  Object.assign(fields,changes);
+  if(legacy && Object.keys(defaults).every(k=>(desk.settings[k]??defaults[k])===fields[k])){
+    desk.storage.remove('prefs');legacy=null;
+  }
+  opts=read();render();
+});
 desk.on('show',render);
 desk.on('system.resume',render);
 desk.on('unload',()=>clearTimeout(timer));

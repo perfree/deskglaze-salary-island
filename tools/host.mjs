@@ -24,17 +24,15 @@ try{
   send({t:'load',rev:1,lang:'zh',level:10,api:12,perms:[],dir:root,data:path.join(root,'dist','.host-'+Date.now()),file:'main.js',sets:{}});
   await wait(()=>rows.some(r=>r.t==='out'&&r.bar));
   event('show');
-  for(const [act,text=''] of [["edit"],["save","8800"],["hideMoney","1"]]){
-    await sleep(120);
-    event('act',{act,text});
-  }
-  await sleep(190);
-  const output=rows.filter(r=>r.t==='out');
-  const last=JSON.stringify(output.slice(-2));
-  assert.ok(!last.includes('这段时间已有课'));
-  assert.ok(output.some(msg=>msg.island && msg.island.bare));
-  assert.ok(last.includes('••••'),last.slice(0,900));
-  assert.ok(last.includes('icon.png'));
+  await wait(()=>rows.some(r=>r.ui?.some(x=>x.open===':settings:salary-island')));
+  event('set',{pay:'8800',start:'8:30',end:'17:00',rest:'45',period:'0'});
+  await wait(()=>JSON.stringify(rows).includes('7 小时 45 分钟'));
+  event('set',{end:'07:20'});
+  await wait(()=>JSON.stringify(rows).includes('下班时间须晚于上班时间'));
+  event('set',{end:'17:00',hide:'1'});
+  await wait(()=>JSON.stringify(rows).includes('••••'));
+  assert.ok(rows.some(msg=>msg.island?.bare&&msg.island.level==='passive'&&!msg.island.draw));
+  assert.ok(!JSON.stringify(rows).includes('NaN'));
   event('hide');send({t:'unload'});await sleep(120);
   assert.deepEqual(rows.filter(e=>e.t==='error'),[]);
 }finally{app.stdin.end();await close;}
